@@ -24,6 +24,7 @@ Replace `web` with your profile name. (Requires `pnpm` on your PATH.)
 | `matrix_compute` | One operation per call: `transpose`, `determinant`, `inverse`, `trace`, `rref`, `rank`, `power` (integer exponent) |
 | `matrix_decompose` | One factorization per call: `lu` (P·A = L·U, singular flagged), `qr` (thin A = Q·R, R diagonal positive) or `cholesky` (A = L·Lᵀ, symmetric positive definite only) — each with a measured reconstruction residual |
 | `matrix_svd` | Singular value decomposition A = U·Σ·Vᵀ: all singular values (descending), numerical rank, condition number σ₁/σ_rank, thin U/V, measured residuals, and an optional Moore–Penrose pseudo-inverse |
+| `matrix_subspaces` | The four fundamental subspaces of A: bases for the column space C(A), row space C(Aᵀ), null space N(A) and left null space N(Aᵀ), plus rank, nullity, left nullity, the 1-based pivot columns and measured kernel residuals |
 | `matrix_eigen` | Eigen-decomposition of a real symmetric matrix: all eigenvalues (descending) + unit eigenvectors + measured residual |
 | `least_squares` | Minimizer of ‖A·x − b‖ for overdetermined systems, plus the minimum residual norm and max ‖Aᵀ(A·x − b)‖ (rank-deficient / underdetermined input is an error) |
 | `solve_linear` | Solve Ax = b; classifies unique / infinite (particular + nullspace basis + free-variable count) / no solution |
@@ -136,6 +137,19 @@ matrix_svd(matrix=[[1,2],[3,4],[5,6]], pseudoInverse=true)
                             [1.0833333333, 0.3333333333, -0.4166666667]]
 ```
 
+The four subspaces of `[[1,2,3],[4,5,6],[7,8,9]]` (rank 2, so one dimension left over):
+
+```
+matrix_subspaces(matrix=[[1,2,3],[4,5,6],[7,8,9]])
+→ rank 2, nullity dim N(A) 1, left nullity dim N(Aᵀ) 1
+  pivot columns (1-based): 1, 2
+  column space C(A): [[1,4,7], [2,5,8]]      (columns 1 and 2 of A)
+  row space C(Aᵀ):   [[1,0,-1], [0,1,2]]
+  null space N(A):   [[1,-2,1]]
+  left null space N(Aᵀ): [[1,-2,1]]
+  max |A·v| = 0, max |Aᵀ·w| = 0
+```
+
 ## Numerical behaviour
 
 - Gaussian elimination with partial pivoting (largest-magnitude pivot per column).
@@ -147,6 +161,7 @@ matrix_svd(matrix=[[1,2],[3,4],[5,6]], pseudoInverse=true)
 - `matrix_decompose` reports the residual it actually measured (`max |P·A − L·U|`, `max |A − Q·R|`, `max |A − L·Lᵀ|`). A singular matrix still gets an LU pair, but `singular: true` is set and the determinant from U is 0; linearly dependent columns make QR fail (no orthonormal completion is invented); an asymmetric or indefinite matrix is rejected by Cholesky with the offending entry / pivot spelled out.
 - `least_squares` solves through the thin QR factorization (not the normal equations, which square the condition number) and returns both the minimum residual norm and `max |Aᵀ(A·x − b)|` — zero proves the answer really is the minimizer. Rank-deficient or underdetermined input is an error rather than one arbitrary minimizer.
 - `matrix_svd` runs one-sided Jacobi: pairs of columns are rotated until they are mutually orthogonal, so the column norms are the singular values and the accumulated rotations are the right singular vectors. Rank uses the standard `σ > max(m,n)·ε·σ₁` tolerance, and it is a **true zero** rather than a small number: `[[1,2,3],[4,5,6],[7,8,9],[10,11,12]]` reports rank 2 with σ₃ = 0 (forming AᵀA would square the condition number and lose that zero). A rank-deficient matrix gets **no condition number** — the honest answer is "infinite", reported as an absent field plus a `note`, not as a huge number. Factors are signed so the leading non-zero component of each right singular vector is positive, and the reply carries `max |A − U·Σ·Vᵀ|` plus the largest `|UᵀU − I|` / `|VᵀV − I|` entry.
+- `matrix_subspaces` reads all four bases off one Gauss–Jordan elimination of A (and one of Aᵀ). The column-space basis is made of the **pivot columns of A itself** — the reduced form's columns would span the same space but would not be columns of A, and readers usually want the latter. Each null-space vector belongs to one free column with that entry set to 1, so the count of vectors is exactly `nullity` and the basis is not orthonormal (use `matrix_decompose` with `qr` if you need orthonormal vectors). The reply carries `max |A·v|` and `max |Aᵀ·w|`, measured on the unrounded basis, so a zero really does prove the kernel claim. Rank is numerical at the 1e-12 pivot tolerance, and a rank-deficient matrix carries a `note` saying which dimensions were lost.
 
 ## Configuration
 

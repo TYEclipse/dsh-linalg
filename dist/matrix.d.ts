@@ -224,4 +224,44 @@ export interface SvdOutcome {
 export declare function svdDecompose(m: Matrix, roundPlaces: number, wantPseudoInverse?: boolean): SvdOutcome | {
     error: string;
 };
+/** Outcome of the four-fundamental-subspaces description of a matrix. */
+export interface SubspacesOutcome {
+    rows: number;
+    columns: number;
+    /** Pivot count of the row-reduced form (numerical rank at the pivot tolerance). */
+    rank: number;
+    /** dim N(A) = columns − rank. */
+    nullity: number;
+    /** dim N(Aᵀ) = rows − rank. */
+    leftNullity: number;
+    /** 1-based column indices that carry a pivot (the independent columns of A). */
+    pivotColumns: number[];
+    /** Basis of C(A): the pivot columns of A itself, one vector per row. */
+    columnSpace: Matrix;
+    /** Basis of C(Aᵀ) = R(A): the non-zero rows of the reduced form, one vector per row. */
+    rowSpace: Matrix;
+    /** Basis of N(A): one vector per free column, that free entry set to 1. */
+    nullSpace: Matrix;
+    /** Basis of N(Aᵀ), the left null space: vectors w with wᵀ·A = 0, one per row. */
+    leftNullSpace: Matrix;
+    /** max |A·v| over the null-space basis (unrounded basis; ~0 proves A·v = 0). */
+    maxAbsANull: number;
+    /** max |Aᵀ·w| over the left-null-space basis (~0 proves wᵀ·A = 0). */
+    maxAbsAtLeftNull: number;
+    /** Pivot tolerance that decides "numerically zero" (same 1e-12 as the other tools). */
+    tolerance: number;
+    /** Present only when the matrix is rank-deficient. */
+    note?: string;
+}
+/**
+ * The four fundamental subspaces of A (m×n): column space, row space, null
+ * space and left null space, each with a basis, plus the two measured
+ * residuals that make the "these vectors really are in the kernel" claim
+ * checkable. Rank comes from the pivot count at tolerance 1e-12, so rank is
+ * the *numerical* rank: a difference below the tolerance is treated as zero
+ * (see the note on the outcome).
+ */
+export declare function subspaces(m: Matrix, roundPlaces: number): {
+    error: string;
+} | SubspacesOutcome;
 //# sourceMappingURL=matrix.d.ts.map

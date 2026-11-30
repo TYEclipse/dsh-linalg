@@ -682,6 +682,122 @@ def section_e():
     print("  pinv(diag_2_4) as rows =", [[d10(float(x)) for x in row] for row in square_pinv])
 
 
+# --------------------------------------------------------------------------
+# F. matrix_subspaces (v0.5.0) anchors — the four fundamental subspaces
+# --------------------------------------------------------------------------
+# The plugin reads the bases off a float Gauss–Jordan elimination with a 1e-12
+# pivot tolerance; this section recomputes them in *exact* rational arithmetic
+# with no tolerance at all.  Where the two can disagree (round-off that the
+# plugin deliberately treats as zero) both answers are printed side by side.
+
+SUBSPACE_CASES = [
+    ("full_2x2", [[2, 1], [1, 3]]),
+    ("rank1_2x3", [[1, 2, 3], [2, 4, 6]]),
+    ("singular_2x2", [[1, 2], [2, 4]]),
+    ("rank2_3x3", [[1, 2, 3], [4, 5, 6], [7, 8, 9]]),
+    ("identity_3", [[1, 0, 0], [0, 1, 0], [0, 0, 1]]),
+    ("zero_2x3", [[0, 0, 0], [0, 0, 0]]),
+    ("tall_3x2", [[1, 2], [3, 4], [5, 6]]),
+    ("wide_2x3", [[1, 2, 3], [4, 5, 6]]),
+    ("pivot_skipped_3x3", [[1, 2, 3], [2, 4, 7], [3, 6, 11]]),
+    ("fraction_rank1", [[0.5, 1], [1, 2]]),
+    ("float_dust_2x2", [[0.1, 0.2], [0.3, 0.6]]),
+    ("hilbert_2x2", [[0.5, 1 / 3], [1 / 3, 0.25]]),
+]
+
+
+def rref_exact_with_pivots(m):
+    """Exact Gauss–Jordan: no pivot tolerance, every entry a Fraction."""
+    a = [[F(x) for x in row] for row in m]
+    rows, cols = len(a), len(a[0])
+    pivots = []
+    row = 0
+    for col in range(cols):
+        found = None
+        for i in range(row, rows):
+            if a[i][col] != 0:
+                found = i
+                break
+        if found is None:
+            continue
+        a[row], a[found] = a[found], a[row]
+        pivot = a[row][col]
+        a[row] = [x / pivot for x in a[row]]
+        for i in range(rows):
+            if i != row and a[i][col] != 0:
+                factor = a[i][col]
+                a[i] = [x - factor * y for x, y in zip(a[i], a[row])]
+        pivots.append(col)
+        row += 1
+        if row == rows:
+            break
+    return a, pivots
+
+
+def nullspace_exact(reduced, pivots, dimension):
+    """One vector per free column, that free entry set to 1 (same convention as
+    the plugin, but derived exactly)."""
+    basis = []
+    for free in range(dimension):
+        if free in pivots:
+            continue
+        v = [F(0)] * dimension
+        v[free] = F(1)
+        for i, p in enumerate(pivots):
+            v[p] = -reduced[i][free]
+        basis.append(v)
+    return basis
+
+
+def subspaces_exact(m):
+    rows, cols = len(m), len(m[0])
+    a = to_frac(m)
+    reduced, pivots = rref_exact_with_pivots(m)
+    rank = len(pivots)
+    transposed = [[a[i][j] for i in range(rows)] for j in range(cols)]
+    reduced_t, pivots_t = rref_exact_with_pivots(transposed)
+    return {
+        "rows": rows,
+        "columns": cols,
+        "rank": rank,
+        "nullity": cols - rank,
+        "leftNullity": rows - rank,
+        "pivots": [c + 1 for c in pivots],
+        "columnSpace": [[a[i][c] for i in range(rows)] for c in pivots],
+        "rowSpace": [reduced[i] for i in range(rank)],
+        "nullSpace": nullspace_exact(reduced, pivots, cols),
+        "leftNullSpace": nullspace_exact(reduced_t, pivots_t, rows),
+    }
+
+
+def rank_of_rows(vectors):
+    if not vectors:
+        return 0
+    return len(rref_exact_with_pivots(vectors)[1])
+
+
+def show_vectors(vectors):
+    return [[d10(float(x)) for x in v] for v in vectors]
+
+
+def section_f():
+    print("\n=== F. matrix_subspaces (v0.5.0) ===")
+    for label, m in SUBSPACE_CASES:
+        s = subspaces_exact(m)
+        print(f"  {label}: A = {m}")
+        print(f"    rank = {s['rank']}  nullity = {s['nullity']}  leftNullity = {s['leftNullity']}  "
+              f"pivots(1-based) = {s['pivots']}")
+        for key in ("columnSpace", "rowSpace", "nullSpace", "leftNullSpace"):
+            print(f"    {key} = {show_vectors(s[key])}   (exact: {[[str(x) for x in v] for v in s[key]]})")
+        print(f"    residuals: max |A·v| = 0, max |Aᵀ·w| = 0 (exact kernel membership)")
+    print("  tolerance note: the plugin's pivot tolerance is 1e-12, so float dust below that counts as zero;")
+    for label in ("float_dust_2x2", "hilbert_2x2"):
+        m = dict(SUBSPACE_CASES)[label]
+        s = subspaces_exact(m)
+        print(f"    {label}: exact rank {s['rank']} in binary rationals; the plugin's float elimination reports the rank "
+              f"after dropping dust below 1e-12 (see the test comments for which value applies)")
+
+
 def check():
     """Self-checks: the analytic anchors must agree with the independent paths."""
     ok = True
@@ -768,6 +884,28 @@ def check():
     proj = mul(tall, pinv)
     assert proj == [[proj[j][i] for j in range(len(proj))] for i in range(len(proj))], "pseudo-inverse: A·A⁺ must be symmetric"
     print("[check] pseudo-inverse (exact): A·A⁺·A = A, A⁺·A·A⁺ = A⁺, A·A⁺ symmetric OK")
+    # F: subspace invariants — the reported bases really are bases, checked exactly
+    for label, m in SUBSPACE_CASES:
+        s = subspaces_exact(m)
+        a = to_frac(m)
+        for v in s["nullSpace"]:
+            for i in range(s["rows"]):
+                assert sum(a[i][j] * v[j] for j in range(s["columns"])) == 0, f"{label}: A·v must be exactly zero"
+        for w in s["leftNullSpace"]:
+            for j in range(s["columns"]):
+                assert sum(w[i] * a[i][j] for i in range(s["rows"])) == 0, f"{label}: wᵀ·A must be exactly zero"
+        assert s["rank"] + s["nullity"] == s["columns"], f"{label}: rank + nullity must equal columns"
+        assert s["rank"] + s["leftNullity"] == s["rows"], f"{label}: rank + leftNullity must equal rows"
+        assert rank_of_rows(s["columnSpace"]) == s["rank"], f"{label}: the pivot columns must be independent"
+        assert rank_of_rows(s["rowSpace"]) == s["rank"], f"{label}: the reduced rows must be independent"
+        assert rank_of_rows(s["nullSpace"]) == s["nullity"], f"{label}: the null-space basis must be independent"
+        assert rank_of_rows(s["leftNullSpace"]) == s["leftNullity"], f"{label}: the left-null basis must be independent"
+        every_row = s["rowSpace"] + [row for row in a]
+        assert rank_of_rows(every_row) == s["rank"], f"{label}: the basis rows must span the row space of A"
+        every_column = s["columnSpace"] + [[a[i][j] for i in range(s["rows"])] for j in range(s["columns"])]
+        assert rank_of_rows(every_column) == s["rank"], f"{label}: the pivot columns must span every column of A"
+    print("[check] subspaces: A·v = 0 and wᵀ·A = 0 exactly, rank-nullity both ways, "
+          "each basis independent, bases span A's rows / columns OK")
     print("ALL CHECKS PASSED" if ok else "CHECKS FAILED")
     return 0 if ok else 1
 
@@ -778,6 +916,7 @@ def main():
     section_c()
     section_d()
     section_e()
+    section_f()
     if "--check" in sys.argv:
         return check()
     return 0

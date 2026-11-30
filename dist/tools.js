@@ -1,9 +1,10 @@
 /**
- * Tool definitions for dsh-linalg: eight pure-math tools exposed via defineTool.
+ * Tool definitions for dsh-linalg: nine pure-math tools exposed via defineTool.
  *   matrix_multiply — matrix product A·B with dimension checking
  *   matrix_compute  — transpose / determinant / inverse / trace / rref / rank / power
  *   matrix_decompose— LU / QR / Cholesky factors with measured residuals
  *   matrix_svd      — singular values, rank, condition number, optional pseudo-inverse
+ *   matrix_subspaces— the four fundamental subspaces with bases and residuals
  *   matrix_eigen    — symmetric eigen-decomposition with residuals
  *   least_squares   — minimizer of ||A·x − b|| for tall systems
  *   solve_linear    — solve Ax = b with unique / infinite / none classification
@@ -12,7 +13,7 @@
  * @module dsh-linalg/tools
  */
 import { defineTool } from '@deepseek-ai/dsh-tools';
-import { choleskyDecompose, cleanMatrix, cleanValue, determinant, eigenSymmetric, inverse, leastSquares, luDecompose, multiply, parseMatrix, power, qrDecompose, rankOf, rref, solve, svdDecompose, trace, transpose, } from "./matrix.js";
+import { choleskyDecompose, cleanMatrix, cleanValue, determinant, eigenSymmetric, inverse, leastSquares, luDecompose, multiply, parseMatrix, power, qrDecompose, rankOf, rref, solve, subspaces, svdDecompose, trace, transpose, } from "./matrix.js";
 import { angleDeg, cross, dot, norm, parseVector, projection } from "./vector.js";
 const MATRIX_OPS = ['transpose', 'determinant', 'inverse', 'trace', 'rref', 'rank', 'power'];
 const VECTOR_OPS = ['dot', 'cross', 'norm', 'projection', 'angle'];
@@ -94,6 +95,30 @@ function renderSvd(value) {
             lines.push(`  [${row.join(', ')}]`);
         lines.push(`max |A·A⁺·A − A| ${result.pseudoInverseResidual}`);
     }
+    return lines.join('\n');
+}
+function renderSubspaces(value) {
+    const result = value;
+    if (!result.valid)
+        return `matrix_subspaces failed: ${result.error}`;
+    const basis = (name, vectors) => {
+        const rows = vectors ?? [];
+        if (rows.length === 0)
+            return `${name} (dimension 0): (empty basis)`;
+        return `${name} (dimension ${rows.length}):\n${rows.map((v) => `  [${v.join(', ')}]`).join('\n')}`;
+    };
+    const lines = [
+        `A is ${result.rows}x${result.columns}: rank ${result.rank}, nullity dim N(A) ${result.nullity}, `
+            + `left nullity dim N(Aᵀ) ${result.leftNullity} (rank tolerance ${result.tolerance})`,
+        `pivot columns (1-based): ${(result.pivotColumns ?? []).join(', ') || '(none: rank 0)'}`,
+        basis('column space C(A)', result.columnSpace),
+        basis('row space C(Aᵀ)', result.rowSpace),
+        basis('null space N(A)', result.nullSpace),
+        basis('left null space N(Aᵀ)', result.leftNullSpace),
+        `max |A·v| over N(A) basis ${result.maxAbsANull}, max |Aᵀ·w| over N(Aᵀ) basis ${result.maxAbsAtLeftNull}`,
+    ];
+    if (result.note !== undefined)
+        lines.push(result.note);
     return lines.join('\n');
 }
 function renderLeastSquares(value) {
@@ -448,6 +473,72 @@ export function buildLinalgTools(config) {
             return out;
         },
     });
+    const matrix_subspaces = defineTool({
+        name: 'matrix_subspaces',
+        description: 'Describe the four fundamental subspaces of a matrix A (m rows × n columns): the column space '
+            + 'C(A), the row space C(Aᵀ), the null space N(A) and the left null space N(Aᵀ). Returns the numerical rank, '
+            + 'the nullity n − rank and the left nullity m − rank, the 1-based pivot columns, and one basis per subspace: '
+            + 'the column space uses the pivot columns of A itself (not of its reduced form), the row space uses the '
+            + 'non-zero rows of the reduced form, and each null-space vector is read off a free column with that free '
+            + 'entry set to 1. Two measured residuals (max |A·v| over the N(A) basis and max |Aᵀ·w| over the N(Aᵀ) basis) '
+            + 'prove the reported vectors really are in the kernel. Rank is numerical: a pivot below 1e-12 counts as zero, '
+            + 'and a rank-deficient matrix carries a note saying so. Pure arithmetic, no external calls.',
+        parameters: {
+            matrix: { type: 'array', required: true, items: { type: 'array', items: { type: 'number' } }, description: `Matrix as rows of numbers, e.g. [[1,2,3],[4,5,6]]. Maximum dimension ${maxDim}x${maxDim}.` },
+        },
+        output: {
+            schema: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                    valid: { type: 'boolean', required: true },
+                    error: { type: 'string' },
+                    rows: { type: 'number' },
+                    columns: { type: 'number' },
+                    rank: { type: 'number' },
+                    nullity: { type: 'number' },
+                    leftNullity: { type: 'number' },
+                    pivotColumns: { type: 'array', items: { type: 'number' } },
+                    columnSpace: { type: 'array', items: { type: 'array', items: { type: 'number' } } },
+                    rowSpace: { type: 'array', items: { type: 'array', items: { type: 'number' } } },
+                    nullSpace: { type: 'array', items: { type: 'array', items: { type: 'number' } } },
+                    leftNullSpace: { type: 'array', items: { type: 'array', items: { type: 'number' } } },
+                    maxAbsANull: { type: 'number' },
+                    maxAbsAtLeftNull: { type: 'number' },
+                    tolerance: { type: 'number' },
+                    note: { type: 'string' },
+                },
+            },
+            render: (_args, value) => [{ type: 'text', text: renderSubspaces(value) }],
+        },
+        async execute(args) {
+            const pm = parseMatrix(args.matrix, maxDim, roundPlaces);
+            if ('error' in pm)
+                return { valid: false, error: pm.error };
+            const outcome = subspaces(pm.matrix, roundPlaces);
+            if ('error' in outcome)
+                return { valid: false, error: outcome.error };
+            const out = {
+                valid: true,
+                rows: outcome.rows,
+                columns: outcome.columns,
+                rank: outcome.rank,
+                nullity: outcome.nullity,
+                leftNullity: outcome.leftNullity,
+                pivotColumns: outcome.pivotColumns,
+                columnSpace: outcome.columnSpace,
+                rowSpace: outcome.rowSpace,
+                nullSpace: outcome.nullSpace,
+                leftNullSpace: outcome.leftNullSpace,
+                maxAbsANull: outcome.maxAbsANull,
+                maxAbsAtLeftNull: outcome.maxAbsAtLeftNull,
+                tolerance: outcome.tolerance,
+            };
+            if (outcome.note !== undefined)
+                out.note = outcome.note;
+            return out;
+        },
+    });
     const least_squares = defineTool({
         name: 'least_squares',
         description: 'Solve an overdetermined linear system in the least-squares sense: for A (m rows ≥ n columns) '
@@ -626,6 +717,6 @@ export function buildLinalgTools(config) {
             }
         },
     });
-    return { matrix_multiply, matrix_compute, matrix_decompose, matrix_svd, matrix_eigen, least_squares, solve_linear, vector_ops };
+    return { matrix_multiply, matrix_compute, matrix_decompose, matrix_svd, matrix_subspaces, matrix_eigen, least_squares, solve_linear, vector_ops };
 }
 //# sourceMappingURL=tools.js.map

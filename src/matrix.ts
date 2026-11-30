@@ -1072,3 +1072,155 @@ export function svdDecompose(m: Matrix, roundPlaces: number, wantPseudoInverse =
   }
   return outcome
 }
+
+/** Outcome of the four-fundamental-subspaces description of a matrix. */
+export interface SubspacesOutcome {
+  rows: number
+  columns: number
+  /** Pivot count of the row-reduced form (numerical rank at the pivot tolerance). */
+  rank: number
+  /** dim N(A) = columns − rank. */
+  nullity: number
+  /** dim N(Aᵀ) = rows − rank. */
+  leftNullity: number
+  /** 1-based column indices that carry a pivot (the independent columns of A). */
+  pivotColumns: number[]
+  /** Basis of C(A): the pivot columns of A itself, one vector per row. */
+  columnSpace: Matrix
+  /** Basis of C(Aᵀ) = R(A): the non-zero rows of the reduced form, one vector per row. */
+  rowSpace: Matrix
+  /** Basis of N(A): one vector per free column, that free entry set to 1. */
+  nullSpace: Matrix
+  /** Basis of N(Aᵀ), the left null space: vectors w with wᵀ·A = 0, one per row. */
+  leftNullSpace: Matrix
+  /** max |A·v| over the null-space basis (unrounded basis; ~0 proves A·v = 0). */
+  maxAbsANull: number
+  /** max |Aᵀ·w| over the left-null-space basis (~0 proves wᵀ·A = 0). */
+  maxAbsAtLeftNull: number
+  /** Pivot tolerance that decides "numerically zero" (same 1e-12 as the other tools). */
+  tolerance: number
+  /** Present only when the matrix is rank-deficient. */
+  note?: string
+}
+
+/** Pivot tolerance shared with rref/rank: |pivot| below this counts as zero. */
+const SUBSPACE_PIVOT_TOL = 1e-12
+
+/**
+ * Reduced row echelon form in full double precision plus the pivot columns.
+ * Kept separate from `rref()` (which returns rounded numbers): the subspace
+ * bases must be read off the unrounded elimination, otherwise a tiny pivot
+ * residue would be printed as a real basis entry.
+ */
+function rrefWithPivots(m: Matrix, cols: number): { reduced: Matrix; pivotColumns: number[] } {
+  const rowCount = rowsOf(m)
+  const a: Matrix = m.map((row) => [...row])
+  const pivotColumns: number[] = []
+  let pivotCol = 0
+  for (let pivotRow = 0; pivotRow < rowCount && pivotCol < cols; pivotRow++) {
+    let bestRow = pivotRow
+    let best = Math.abs(a[pivotRow]?.[pivotCol] ?? 0)
+    for (let r = pivotRow + 1; r < rowCount; r++) {
+      const mag = Math.abs(a[r]?.[pivotCol] ?? 0)
+      if (mag > best) {
+        best = mag
+        bestRow = r
+      }
+    }
+    if (best <= SUBSPACE_PIVOT_TOL) {
+      pivotCol++
+      pivotRow-- // no pivot in this column; keep the same row for the next column
+      continue
+    }
+    if (bestRow !== pivotRow) {
+      const tmp = a[bestRow] as number[]
+      a[bestRow] = a[pivotRow] as number[]
+      a[pivotRow] = tmp
+    }
+    const pivot = a[pivotRow]?.[pivotCol] as number
+    for (let c = pivotCol; c < cols; c++) a[pivotRow]![c] = (a[pivotRow]?.[c] ?? 0) / pivot
+    for (let r = 0; r < rowCount; r++) {
+      if (r === pivotRow) continue
+      const factor = a[r]?.[pivotCol] ?? 0
+      if (factor === 0) continue
+      for (let c = pivotCol; c < cols; c++) a[r]![c] = (a[r]?.[c] ?? 0) - factor * (a[pivotRow]?.[c] ?? 0)
+    }
+    pivotColumns.push(pivotCol)
+    pivotCol++
+  }
+  return { reduced: a, pivotColumns }
+}
+
+/** One null-space vector per free column: free entry 1, pivot entries read off the RREF row. */
+function nullspaceFromRref(reduced: Matrix, pivotColumns: number[], dimension: number): Matrix {
+  const isPivot = new Set(pivotColumns)
+  const basis: Matrix = []
+  for (let free = 0; free < dimension; free++) {
+    if (isPivot.has(free)) continue
+    const v: number[] = Array.from({ length: dimension }, () => 0)
+    v[free] = 1
+    for (let i = 0; i < pivotColumns.length; i++) v[pivotColumns[i] as number] = -(reduced[i]?.[free] ?? 0)
+    basis.push(v)
+  }
+  return basis
+}
+
+/**
+ * The four fundamental subspaces of A (m×n): column space, row space, null
+ * space and left null space, each with a basis, plus the two measured
+ * residuals that make the "these vectors really are in the kernel" claim
+ * checkable. Rank comes from the pivot count at tolerance 1e-12, so rank is
+ * the *numerical* rank: a difference below the tolerance is treated as zero
+ * (see the note on the outcome).
+ */
+export function subspaces(m: Matrix, roundPlaces: number): { error: string } | SubspacesOutcome {
+  const rows = rowsOf(m)
+  const cols = colsOf(m)
+  if (rows === 0 || cols === 0) return { error: 'matrix_subspaces requires a non-empty matrix' }
+  const { reduced, pivotColumns } = rrefWithPivots(m, cols)
+  const rank = pivotColumns.length
+  const columnSpaceRaw = pivotColumns.map((c) => m.map((row) => row[c] ?? 0))
+  const rowSpaceRaw = reduced.slice(0, rank).map((row) => [...row])
+  const nullSpaceRaw = nullspaceFromRref(reduced, pivotColumns, cols)
+  const transposed = transpose(m)
+  const left = rrefWithPivots(transposed, rows)
+  const leftNullSpaceRaw = nullspaceFromRref(left.reduced, left.pivotColumns, rows)
+
+  const maxAbsProduct = (matrix: Matrix, vectors: Matrix, inner: number): number => {
+    let worst = 0
+    for (const v of vectors) {
+      for (let i = 0; i < inner; i++) {
+        let sum = 0
+        for (let j = 0; j < (matrix[0]?.length ?? 0); j++) sum += (matrix[i]?.[j] ?? 0) * (v[j] ?? 0)
+        worst = Math.max(worst, Math.abs(sum))
+      }
+    }
+    return worst
+  }
+  // Residuals use the unrounded basis vectors: they report the elimination's
+  // accuracy, not the decimal printing of the answer.
+  const maxAbsANull = maxAbsProduct(m, nullSpaceRaw, rows)
+  const maxAbsAtLeftNull = maxAbsProduct(transposed, leftNullSpaceRaw, cols)
+
+  const outcome: SubspacesOutcome = {
+    rows,
+    columns: cols,
+    rank,
+    nullity: cols - rank,
+    leftNullity: rows - rank,
+    pivotColumns: pivotColumns.map((c) => c + 1),
+    columnSpace: cleanMatrix(columnSpaceRaw, roundPlaces),
+    rowSpace: cleanMatrix(rowSpaceRaw, roundPlaces),
+    nullSpace: cleanMatrix(nullSpaceRaw, roundPlaces),
+    leftNullSpace: cleanMatrix(leftNullSpaceRaw, roundPlaces),
+    maxAbsANull: cleanValue(maxAbsANull, roundPlaces),
+    maxAbsAtLeftNull: cleanValue(maxAbsAtLeftNull, roundPlaces),
+    tolerance: SUBSPACE_PIVOT_TOL,
+  }
+  if (rank < Math.min(rows, cols)) {
+    outcome.note = `rank ${rank} of min(${rows}, ${cols}) at pivot tolerance ${SUBSPACE_PIVOT_TOL}: `
+      + `${outcome.nullity} null-space direction(s) and ${outcome.leftNullity} left-null-space direction(s); `
+      + 'differences below the tolerance are treated as zero'
+  }
+  return outcome
+}
